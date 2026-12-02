@@ -24,7 +24,8 @@ const MEAL_LABEL: Record<string, string> = {
   snack: "Snack",
 };
 const MAX_TEXT = 4000;
-const MAX_IMAGE_BASE64 = 4_500_000; // ~3,4 MB Bild – die App verkleinert vorher auf 1280 px
+const MAX_IMAGE_BASE64 = 4_500_000; // ~3,4 MB je Bild – die App verkleinert vorher auf 1280 px
+const MAX_IMAGES = 6;
 
 const SCHEMA = {
   type: "object",
@@ -125,28 +126,32 @@ Deno.serve(async (req) => {
   const meal = mealIn && (MEALS as readonly string[]).includes(mealIn) ? mealIn : null;
   const preferences = String(body.preferences ?? "").trim().slice(0, 1000);
 
-  const image = body.image as { media_type?: string; data?: string } | null | undefined;
-  const imageOk = !!image && typeof image.data === "string" && image.data.length > 0 &&
-    ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(String(image.media_type));
-  if (image && !imageOk) return json(400, { error: "Foto hat ein unbekanntes Format." });
-  if (imageOk && image!.data!.length > MAX_IMAGE_BASE64) return json(413, { error: "Foto zu groß." });
+  type Img = { media_type?: string; data?: string };
+  const rawImages: Img[] = Array.isArray(body.images) ? body.images as Img[] : (body.image ? [body.image as Img] : []);
+  if (rawImages.length > MAX_IMAGES) return json(400, { error: `Maximal ${MAX_IMAGES} Fotos pro Erfassung.` });
+  const images: { media_type: "image/jpeg" | "image/png" | "image/webp" | "image/gif"; data: string }[] = [];
+  for (const im of rawImages) {
+    const ok = !!im && typeof im.data === "string" && im.data.length > 0 && ["image/jpeg", "image/png", "image/webp", "image/gif"].includes(String(im.media_type));
+    if (!ok) return json(400, { error: "Ein Foto hat ein unbekanntes Format." });
+    if (im.data!.length > MAX_IMAGE_BASE64) return json(413, { error: "Ein Foto ist zu groß." });
+    images.push({ media_type: im.media_type as "image/jpeg", data: im.data! });
+  }
+  const imageOk = images.length > 0;
   if (!text && !imageOk) return json(400, { error: "Bitte eine Beschreibung eingeben oder ein Foto wählen." });
 
   const userText = [
     date ? `Datum: ${date}` : null,
     `Standard-Mahlzeit: ${meal ? MEAL_LABEL[meal] : "automatisch anhand des Textes, sonst Snack"}`,
     preferences ? `Hinweise aus dem Profil des Nutzers: ${preferences}` : null,
-    imageOk ? "Ein Foto ist beigefügt – werte es aus." : null,
+    imageOk ? (images.length === 1 ? "Ein Foto ist beigefügt – werte es aus." : `${images.length} Fotos sind beigefügt (z. B. Mahlzeit, Verpackung, Nährwerttabelle) – werte alle aus und fasse zusammen, was zusammengehört; dieselbe Speise auf mehreren Fotos nur einmal zählen.`) : null,
     text ? `Beschreibung:\n${text}` : "Keine Textbeschreibung – nur das Foto.",
   ].filter(Boolean).join("\n");
 
   const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = [];
-  if (imageOk) {
-    content.push({
-      type: "image",
-      source: { type: "base64", media_type: image!.media_type as "image/jpeg", data: image!.data! },
-    });
-  }
+  images.forEach((im, i) => {
+    if (images.length > 1) content.push({ type: "text", text: `Foto ${i + 1} von ${images.length}:` });
+    content.push({ type: "image", source: { type: "base64", media_type: im.media_type, data: im.data } });
+  });
   content.push({ type: "text", text: userText });
 
   const client = new Anthropic({ apiKey });

@@ -230,7 +230,11 @@ html,body,#root{height:100%;margin:0}
   .import-success .msym{ color:var(--good);font-size:22px; }
   .import-submit{ width:100%; }
   .import-mode{ margin:0; } .import-mode button{ @apply inline-flex items-center justify-center gap-1.5; } .import-mode .msym{ font-size:18px; }
-  .ai-photo{ display:block;max-width:100%;max-height:220px;border-radius:12px;margin-top:10px;border:1px solid var(--line); }
+  .ai-photos{ @apply flex flex-wrap gap-2; margin-top:10px; }
+  .ai-thumb{ position:relative;width:96px;height:96px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--card2); }
+  .ai-thumb img{ width:100%;height:100%;object-fit:cover;display:block; }
+  .ai-thumb-x{ @apply grid place-items-center border-0 cursor-pointer; position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff; } .ai-thumb-x .msym{ font-size:16px; }
+  .ai-thumb-n{ position:absolute;left:6px;bottom:4px;font-size:11px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6); }
   .ai-err{ @apply flex items-start gap-1.5; color:var(--danger);font-size:13px;font-weight:600;margin:10px 0 0; } .ai-err .msym{ font-size:18px;flex:none; }
   .ai-note{ @apply flex items-start gap-1.5; } .ai-note .msym{ font-size:18px;flex:none;color:var(--accent); }
   .cloud-status{ @apply flex items-center gap-1.5 text-onvar; font-size:13px;font-weight:600;margin:0 0 10px; } .cloud-status .msym{ font-size:18px;color:var(--good); } .cloud-status.error .msym{ color:var(--danger); } .cloud-status.syncing .msym{ color:var(--accent); }
@@ -1017,20 +1021,29 @@ function AiCapture({state,cloud,date,onRows}){
   const [desc,setDesc]=useState(''),[aiDate,setAiDate]=useState(date||todayKey()),[meal,setMeal]=useState(defaultMeal());
   const [time,setTime]=useState(()=>defaultHM(date||todayKey(),defaultMeal())),[timeTouched,setTimeTouched]=useState(false);
   useEffect(()=>{if(!timeTouched)setTime(defaultHM(aiDate,meal==='auto'?defaultMeal():meal));},[aiDate,meal]);
-  const [img,setImg]=useState(null),[busy,setBusy]=useState(false),[err,setErr]=useState(null),[hint,setHint]=useState(null);
+  const [imgs,setImgs]=useState([]),[busy,setBusy]=useState(false),[err,setErr]=useState(null),[hint,setHint]=useState(null);
+  const MAX_PHOTOS=6;
   const camRef=useRef(null), galRef=useRef(null);
-  async function useFile(f){if(!f)return;if(!/^image\//.test(f.type)){setErr('Bitte eine Bilddatei wählen.');return;}setErr(null);try{setImg(await shrinkImage(f));}catch(x){setErr('Foto konnte nicht gelesen werden.');}}
-  function onFile(e){const f=e.target.files&&e.target.files[0];e.target.value='';useFile(f);}
-  function onPaste(e){const it=[...(e.clipboardData&&e.clipboardData.items||[])].find(i=>i.type.startsWith('image/'));if(it){e.preventDefault();useFile(it.getAsFile());}}
-  function onDrop(e){e.preventDefault();const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];useFile(f);}
+  async function useFiles(list){
+    const files=[...(list||[])].filter(Boolean); if(!files.length)return;
+    const bad=files.find(f=>!/^image\//.test(f.type)); if(bad){setErr('Bitte nur Bilddateien wählen.');return;}
+    setErr(null);
+    try{ const shrunk=[]; for(const f of files)shrunk.push(await shrinkImage(f));
+      setImgs(prev=>{const next=[...prev,...shrunk];if(next.length>MAX_PHOTOS)setErr('Maximal '+MAX_PHOTOS+' Fotos pro Erfassung – die ersten '+MAX_PHOTOS+' werden verwendet.');return next.slice(0,MAX_PHOTOS);}); }
+    catch(x){setErr('Ein Foto konnte nicht gelesen werden.');}
+  }
+  function onFile(e){const fs=e.target.files;const arr=fs?[...fs]:[];e.target.value='';useFiles(arr);}
+  function onPaste(e){const its=[...(e.clipboardData&&e.clipboardData.items||[])].filter(i=>i.type.startsWith('image/'));if(its.length){e.preventDefault();useFiles(its.map(i=>i.getAsFile()));}}
+  function onDrop(e){e.preventDefault();useFiles(e.dataTransfer&&e.dataTransfer.files);}
+  const removeImg=i=>setImgs(prev=>prev.filter((_,j)=>j!==i));
   async function run(){
-    if(busy)return; if(!desc.trim()&&!img){setErr('Bitte beschreiben, was du gegessen hast – oder ein Foto wählen.');return;}
+    if(busy)return; if(!desc.trim()&&!imgs.length){setErr('Bitte beschreiben, was du gegessen hast – oder Fotos wählen.');return;}
     setBusy(true);setErr(null);setHint(null);
     try{
-      const res=await cloudNutrition({text:desc,image:img?{media_type:img.media_type,data:img.data}:null,date:aiDate,meal:meal==='auto'?null:meal,preferences:state.goal.preferences||''});
+      const res=await cloudNutrition({text:desc,images:imgs.map(i=>({media_type:i.media_type,data:i.data})),date:aiDate,meal:meal==='auto'?null:meal,preferences:state.goal.preferences||''});
       const rows=(res.rows||[]).map(r=>({...r,date:aiDate,meal:meal==='auto'?(MEALS[r.meal]?r.meal:'snack'):meal,time:parseHM(time)?time:undefined}));
       if(!rows.length)throw new Error(res.note||'Keine Lebensmittel erkannt.');
-      onRows(rows,res.note||''); setDesc(''); setImg(null);
+      onRows(rows,res.note||''); setDesc(''); setImgs([]);
     }catch(x){setErr(cloudErrMsg(x));}
     finally{setBusy(false);}
   }
@@ -1038,7 +1051,7 @@ function AiCapture({state,cloud,date,onRows}){
   if(!cloud.user) return (<div className="card"><p className="muted small" style={{margin:0}}>Für die KI-Erfassung bitte unter <strong>Profil → Cloud &amp; KI</strong> anmelden. Die Berechnung läuft über deinen Claude-Zugang auf dem Server.</p></div>);
   return (
     <div className="card">
-      <p className="muted small" style={{marginTop:0}}>Beschreib frei, was du gegessen hast (Mengen helfen) – oder fotografiere Mahlzeit, Verpackung oder Nährwerttabelle. Claude schätzt die Nährwerte, du prüfst die Vorschau.</p>
+      <p className="muted small" style={{marginTop:0}}>Beschreib frei, was du gegessen hast (Mengen helfen) – oder fotografiere Mahlzeit, Verpackung oder Nährwerttabelle, gern mehrere Fotos. Claude schätzt die Nährwerte, du prüfst die Vorschau.</p>
       <textarea className="pref-text" placeholder="z.B. 400 g Naturjoghurt 3,5 %, 100 g Himbeeren, 1 Proteinriegel – oder ein Foto hier einfügen bzw. hineinziehen" value={desc} onChange={e=>setDesc(e.target.value)} onPaste={onPaste} onDrop={onDrop} onDragOver={e=>e.preventDefault()} rows={4} disabled={busy}/>
       <div className="field-grid" style={{marginTop:10}}>
         <div className="field"><label>Datum</label><input type="date" value={aiDate} max={todayKey()} onChange={e=>{if(e.target.value)setAiDate(e.target.value);}} disabled={busy}/></div>
@@ -1050,13 +1063,14 @@ function AiCapture({state,cloud,date,onRows}){
         <div className="field"><label>Uhrzeit</label><input type="time" value={time} onChange={e=>{setTime(e.target.value);setTimeTouched(true);}} disabled={busy}/></div>
       </div>
       <div className="import-actions">
-        <button className="chip" onClick={()=>camRef.current&&camRef.current.click()} disabled={busy}><Icon name="photo_camera"/> Kamera</button>
-        <button className="chip" onClick={()=>galRef.current&&galRef.current.click()} disabled={busy}><Icon name="photo_library"/> {img?'Anderes Bild':'Aus Galerie'}</button>
-        {img&&<button className="chip" onClick={()=>setImg(null)} disabled={busy}><Icon name="close"/> Foto entfernen</button>}
+        <button className="chip" onClick={()=>camRef.current&&camRef.current.click()} disabled={busy||imgs.length>=MAX_PHOTOS}><Icon name="photo_camera"/> {imgs.length?'Weiteres Foto':'Kamera'}</button>
+        <button className="chip" onClick={()=>galRef.current&&galRef.current.click()} disabled={busy||imgs.length>=MAX_PHOTOS}><Icon name="photo_library"/> Aus Galerie</button>
+        {imgs.length>1&&<button className="chip" onClick={()=>setImgs([])} disabled={busy}><Icon name="close"/> Alle entfernen</button>}
         <input ref={camRef} type="file" accept="image/*" capture="environment" style={{display:'none'}} onChange={onFile}/>
-        <input ref={galRef} type="file" accept="image/*" style={{display:'none'}} onChange={onFile}/>
+        <input ref={galRef} type="file" accept="image/*" multiple style={{display:'none'}} onChange={onFile}/>
       </div>
-      {img&&<img className="ai-photo" src={img.preview} alt="Gewähltes Foto"/>}
+      {imgs.length>0&&<div className="ai-photos">{imgs.map((im,i)=>(<div className="ai-thumb" key={i}><img src={im.preview} alt={'Foto '+(i+1)}/><button type="button" className="ai-thumb-x" title="Entfernen" onClick={()=>removeImg(i)} disabled={busy}><Icon name="close"/></button><span className="ai-thumb-n">{i+1}</span></div>))}</div>}
+      {imgs.length>0&&<p className="muted small" style={{margin:'6px 0 0'}}>{imgs.length} von {MAX_PHOTOS} Fotos{imgs.length>1?' – z. B. Teller, Verpackung und Nährwerttabelle; Claude wertet alle zusammen aus.':''}</p>}
       {err&&<p className="ai-err"><Icon name="error"/> {err}</p>}
       {hint&&<p className="muted small">{hint}</p>}
       <button className="primary import-submit" style={{marginTop:12}} onClick={run} disabled={busy}>
